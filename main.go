@@ -298,9 +298,20 @@ func doctor(ctx context.Context, c Config) error {
 				return e
 			}
 		}
+		for _, svc := range p.Services {
+			if svc.EnvFile != "" {
+				if _, e := os.Stat(svc.EnvFile); e != nil {
+					return e
+				}
+			}
+		}
 		sub, cancel := context.WithTimeout(ctx, 25*time.Second)
 		sha, e := (Docker{c}).head(sub, p)
 		cancel()
+		if errors.Is(e, errNoDelivery) {
+			fmt.Printf("%s waiting for GitHub Actions delivery\n", p.Name)
+			continue
+		}
 		if e != nil {
 			return fmt.Errorf("%s: %w", p.Name, e)
 		}

@@ -70,6 +70,10 @@ func forward(c Config, secret string) http.Handler {
 			w.WriteHeader(204)
 			return
 		}
+		if project, ok := actionProject(c, r); ok {
+			forwardSource(w, r, client, project)
+			return
+		}
 		body, ok := signedBody(secret, w, r)
 		if !ok {
 			return
@@ -91,6 +95,10 @@ func forward(c Config, secret string) http.Handler {
 }
 
 func (wk *Worker) hooks(w http.ResponseWriter, r *http.Request) {
+	if p, ok := actionProject(wk.cfg, r); ok {
+		wk.receiveSource(w, r, p, githubKeys)
+		return
+	}
 	b, ok := signedBody(wk.secret, w, r)
 	if !ok {
 		return
@@ -117,7 +125,7 @@ func (wk *Worker) hooks(w http.ResponseWriter, r *http.Request) {
 	}
 	var names []string
 	for _, p := range wk.cfg.Projects {
-		if p.RepoID == data.Repository.ID && data.Ref == "refs/heads/"+p.Branch {
+		if p.Actions == nil && p.RepoID == data.Repository.ID && data.Ref == "refs/heads/"+p.Branch {
 			names = append(names, p.Name)
 		}
 	}

@@ -33,18 +33,34 @@ type Config struct {
 	Projects      []Project     `yaml:"projects"`
 }
 
+type ActionSource struct {
+	Workflow string `yaml:"workflow"`
+	Audience string `yaml:"audience"`
+}
+
+// Services are declared by the host. Repository code cannot change Docker
+// privileges, mount arbitrary paths, or add extra published ports.
+type Service struct {
+	Name    string `yaml:"name"`
+	Target  string `yaml:"target"`
+	EnvFile string `yaml:"env_file"`
+	Network string `yaml:"network"`
+}
+
 type Project struct {
-	Name       string `yaml:"name"`
-	RepoID     int64  `yaml:"repo_id"`
-	Repo       string `yaml:"repo"`
-	Branch     string `yaml:"branch"`
-	Dockerfile string `yaml:"dockerfile"`
-	TestTarget string `yaml:"test_target"`
-	EnvFile    string `yaml:"env_file"`
-	Network    string `yaml:"network"`
-	Port       int    `yaml:"port"`
-	Listen     string `yaml:"listen"`
-	Health     string `yaml:"health"`
+	Actions    *ActionSource `yaml:"actions"`
+	Services   []Service     `yaml:"services"`
+	Name       string        `yaml:"name"`
+	RepoID     int64         `yaml:"repo_id"`
+	Repo       string        `yaml:"repo"`
+	Branch     string        `yaml:"branch"`
+	Dockerfile string        `yaml:"dockerfile"`
+	TestTarget string        `yaml:"test_target"`
+	EnvFile    string        `yaml:"env_file"`
+	Network    string        `yaml:"network"`
+	Port       int           `yaml:"port"`
+	Listen     string        `yaml:"listen"`
+	Health     string        `yaml:"health"`
 }
 
 var (
@@ -124,6 +140,22 @@ func (c *Config) validate() error {
 		}
 		if p.EnvFile != "" && (!filepath.IsAbs(p.EnvFile) || strings.ContainsAny(p.EnvFile, "$\r\n")) {
 			return fmt.Errorf("%s: invalid runtime env_file", p.Name)
+		}
+		if a := p.Actions; a != nil {
+			u, err := url.Parse(a.Audience)
+			if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil ||
+				!regexp.MustCompile(`^[A-Za-z0-9_-]+\.ya?ml$`).MatchString(a.Workflow) {
+				return fmt.Errorf("%s: specify an HTTPS audience and GitHub Actions workflow filename", p.Name)
+			}
+		}
+		used := map[string]bool{"app": true}
+		for _, svc := range p.Services {
+			if !projectName.MatchString(svc.Name) || used[svc.Name] || !deliveryID.MatchString(svc.Target) ||
+				(svc.EnvFile != "" && (!dedicatedPath(svc.EnvFile) || strings.ContainsAny(svc.EnvFile, "$\r\n"))) ||
+				(svc.Network != "" && (!projectName.MatchString(svc.Network) || svc.Network == "bridge" || svc.Network == "host" || svc.Network == "none" || svc.Network == "default")) {
+				return fmt.Errorf("%s: invalid service %s", p.Name, svc.Name)
+			}
+			used[svc.Name] = true
 		}
 		seen[p.Name] = true
 		seen[p.Listen] = true

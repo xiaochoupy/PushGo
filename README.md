@@ -1,6 +1,6 @@
 # PushGo
 
-PushGo 是用 Go 编写的单机自动部署工具。将代码推到业务仓库的 `master`，GitHub 通过 HTTPS 通知你的 Linux 服务器。PushGo 核对提交、测试并构建镜像，切换已通过检查的版本，最后按需发送飞书通知。无需 GitHub Actions Runner。
+PushGo 是用 Go 编写的单机自动部署工具。将代码推到业务仓库的 `master`，GitHub 通过 HTTPS 通知你的 Linux 服务器。PushGo 核对提交、测试并构建镜像，切换已通过检查的版本，最后按需发送飞书通知。默认通过 Webhook 拉取 Git 仓库，也可让 [GitHub 托管的工作流仅投递私有源码](docs/source-delivery.md)。两种方式均在目标服务器测试和发布。
 
 ```text
 GitHub push ──HTTPS──▶ Nginx ──/github──▶ gateway :9191
@@ -79,8 +79,8 @@ pg rollback demo
 pg resume demo
 ```
 
-- 推送按投递 ID 和提交号去重。同一项目串行执行，构建前和切换前都核对远端分支。`superseded` 表示任务已过期、已暂停或目标版本已在线。
-- 每个版本用独立的单服务 Compose 项目，端口仅发布到回环地址。worker 用可信模板生成运行配置，不执行业务仓库的 Compose 文件。候选实例通过健康检查后，网关切换路由，再通过网关校验响应和 `X-PushGo-Revision`。这一步不检查外层的 DNS、TLS 或 Nginx。
+- 推送按投递 ID 和提交号去重。同一项目串行执行，构建前和切换前都核对远端分支或最新的已验证投递。`superseded` 表示任务已过期、已暂停或目标版本已在线。
+- 每个版本用独立的 Compose 项目，可包含 Web、API 和后台任务等多个服务，端口仅发布到回环地址。worker 用可信模板生成运行配置，不执行业务仓库的 Compose 文件。候选实例通过健康检查后，网关切换路由，再通过网关校验响应和 `X-PushGo-Revision`。这一步不检查外层的 DNS、TLS 或 Nginx。
 - 构建失败保留当前版本。切换后检查失败会恢复旧路由并复查。手动回滚使用上个成功镜像，无需重新构建，自动发布保持暂停。修好分支后再 `resume`，否则可能再次发布故障提交。
 - 默认保留最近 3 个成功构建的镜像，同时保护当前和上一版本。回滚只覆盖应用镜像，环境文件、外部数据和数据库迁移需单独管理。
 - 飞书卡片显示提交者、提交摘要、分支与发布结果，附提交、工作流和仓库链接。可用 worker 的 `PUSHGO_REPORT_DIR` 和 `PUSHGO_REPORT_URL` 配置只读 HTML 记录目录及对应的 HTTPS 地址。记录只包含阶段摘要，持有链接即可查看，应限制目录访问、关闭列表并定期清理。未配置时工作流链接指向仓库的 Actions 页面。
@@ -88,7 +88,7 @@ pg resume demo
 
 ## 适用范围和验证
 
-首版面向一台 Linux 服务器上的无状态 HTTP 服务。静态前端也用镜像交付。暂不处理任意宿主机脚本、多服务编排、Git LFS、子模块、数据库迁移及旧连接排空。一个 Docker 引擎使用一套 PushGo 状态目录，避免同名项目冲突。升级时保留 `state` 卷、镜像及配置，避免使用 `docker compose down -v`。
+面向一台 Linux 服务器上的 HTTP 服务和同一仓库中的配套进程。静态前端也用镜像交付。暂不处理任意宿主机脚本、跨仓库编排、Git LFS、子模块、数据库迁移及旧连接排空。一个 Docker 引擎使用一套 PushGo 状态目录，避免同名项目冲突。升级时保留 `state` 卷、镜像及配置，避免使用 `docker compose down -v`。
 
 开发环境使用 Linux、Go 1.26。集成测试仅在显式启用后运行，会在本地 Docker 创建临时项目和镜像，用临时 Git 仓库验证两次发布和一次回滚。
 

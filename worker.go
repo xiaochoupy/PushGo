@@ -95,6 +95,9 @@ func (w *Worker) sync(ctx context.Context, p Project) error {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	sha, e := w.engine.head(ctx, p)
+	if errors.Is(e, errNoDelivery) {
+		return nil
+	}
 	if e != nil {
 		return e
 	}
@@ -155,7 +158,7 @@ func (w *Worker) cleanup(p Project, job int64) {
 		return
 	}
 	for _, r := range rows {
-		if _, e := os.Stat(w.cfg.release(r.ID)); e != nil {
+		if _, e := os.Stat(w.cfg.projectRelease(p, r.ID)); e != nil {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -277,6 +280,9 @@ func (w *Worker) run(parent context.Context, p Project, j Job) error {
 	if e = finish("success", "verified "+j.SHA); e != nil {
 		return e
 	}
+	if e = w.cfg.recordActive(p, j.Target); e != nil {
+		note("could not refresh current symlink")
+	}
 	w.stop(p, st.Current, j.ID)
 	return nil
 }
@@ -301,6 +307,11 @@ func (w *Worker) recover(ctx context.Context, p Project) error {
 	}
 	if e = writeRoute(w.cfg, p.Name, current); e != nil {
 		return e
+	}
+	if st.Current > 0 {
+		if e = w.cfg.recordActive(p, st.Current); e != nil {
+			log.Printf("%s current symlink: %v", p.Name, e)
+		}
 	}
 	interrupted, e := w.db.jobs("WHERE project=? AND status IN ('running','switching')", p.Name)
 	if e != nil {
