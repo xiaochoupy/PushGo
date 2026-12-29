@@ -41,6 +41,7 @@ type Project struct {
 	Dockerfile string `yaml:"dockerfile"`
 	TestTarget string `yaml:"test_target"`
 	EnvFile    string `yaml:"env_file"`
+	Network    string `yaml:"network"`
 	Port       int    `yaml:"port"`
 	Listen     string `yaml:"listen"`
 	Health     string `yaml:"health"`
@@ -117,6 +118,9 @@ func (c *Config) validate() error {
 		u, err := url.ParseRequestURI(p.Health)
 		if p.Port < 1 || p.Port > 65535 || seen[p.Listen] || !localAddress(p.Listen) || err != nil || u.IsAbs() || !strings.HasPrefix(p.Health, "/") || strings.HasPrefix(p.Health, "//") {
 			return fmt.Errorf("%s: check port, unique loopback listener and health path", p.Name)
+		}
+		if p.Network != "" && (!projectName.MatchString(p.Network) || p.Network == "host" || p.Network == "none" || p.Network == "bridge" || p.Network == "default") {
+			return fmt.Errorf("%s: invalid external application network", p.Name)
 		}
 		if p.EnvFile != "" && (!filepath.IsAbs(p.EnvFile) || strings.ContainsAny(p.EnvFile, "$\r\n")) {
 			return fmt.Errorf("%s: invalid runtime env_file", p.Name)

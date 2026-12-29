@@ -103,7 +103,12 @@ func spec(p Project, id int64) []byte {
 	if p.EnvFile != "" {
 		app["env_file"] = []string{p.EnvFile}
 	}
-	b, _ := json.Marshal(map[string]any{"services": map[string]any{"app": app}})
+	stack := map[string]any{"services": map[string]any{"app": app}}
+	if p.Network != "" {
+		app["networks"] = []string{"default", "data"}
+		stack["networks"] = map[string]any{"default": map[string]any{}, "data": map[string]any{"name": p.Network, "external": true}}
+	}
+	b, _ := json.Marshal(stack)
 	return b
 }
 

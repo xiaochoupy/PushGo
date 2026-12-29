@@ -250,7 +250,7 @@ func TestNotificationRetryDoesNotRedeploy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		calls++
 		var msg map[string]any
-		if json.NewDecoder(r.Body).Decode(&msg) != nil || msg["msg_type"] != "text" {
+		if json.NewDecoder(r.Body).Decode(&msg) != nil || msg["msg_type"] != "interactive" || msg["card"] == nil {
 			t.Error("invalid notification")
 		}
 		if calls == 1 {

@@ -39,8 +39,8 @@ func shortSHA(s string) string {
 	}
 	return s
 }
-func postFeishu(ctx context.Context, endpoint, key, msg string) error {
-	body := map[string]any{"msg_type": "text", "content": map[string]string{"text": msg}}
+func postFeishu(ctx context.Context, endpoint, key string, card map[string]any) error {
+	body := map[string]any{"msg_type": "interactive", "card": card}
 	if key != "" {
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
 		mac := hmac.New(sha256.New, []byte(ts+"\n"+key))
@@ -87,8 +87,7 @@ func (w *Worker) sendDue(ctx context.Context) error {
 	if j.Status == "rollback_failed" {
 		live = "unknown"
 	}
-	msg := fmt.Sprintf("PushGo #%d  %s / %s\n%s · %s\n目标 %s  在线 %s  用时 %d 秒\n%.220s", j.ID, j.Project, p.Branch, j.Source, j.Status, shortSHA(j.SHA), shortSHA(live), j.Finished-j.Started, j.Detail)
-	e = postFeishu(ctx, w.feishu, os.Getenv("PUSHGO_FEISHU_SECRET"), msg)
+	e = postFeishu(ctx, w.feishu, os.Getenv("PUSHGO_FEISHU_SECRET"), w.card(p, j, live))
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

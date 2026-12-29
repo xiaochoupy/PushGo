@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS jobs(
  live TEXT NOT NULL DEFAULT '',notify_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS queue ON jobs(project,status,id);
 CREATE INDEX IF NOT EXISTS by_revision ON jobs(project,sha);
+CREATE TABLE IF NOT EXISTS revisions(project TEXT,sha TEXT,actor TEXT,subject TEXT,PRIMARY KEY(project,sha));
 CREATE TABLE IF NOT EXISTS deliveries(project TEXT,delivery TEXT,job INTEGER NOT NULL,PRIMARY KEY(project,delivery));
 CREATE TABLE IF NOT EXISTS events(job INTEGER,ts INTEGER,message TEXT);
 CREATE INDEX IF NOT EXISTS events_job ON events(job);
@@ -105,7 +106,7 @@ func (s Store) status(name string) (st Status, err error) {
 }
 
 // All matching projects and their delivery receipts are accepted atomically.
-func (s Store) enqueue(ctx context.Context, names []string, source, sha, delivery string) ([]int64, error) {
+func (s Store) enqueue(ctx context.Context, names []string, source, sha, delivery string, meta ...commitInfo) ([]int64, error) {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -117,6 +118,11 @@ func (s Store) enqueue(ctx context.Context, names []string, source, sha, deliver
 		var paused bool
 		if err = tx.QueryRow("SELECT paused,previous FROM projects WHERE name=?", name).Scan(&paused, &prev); err != nil {
 			return nil, err
+		}
+		if len(meta) > 0 {
+			if _, err = tx.Exec("INSERT OR IGNORE INTO revisions(project,sha,actor,subject) VALUES(?,?,?,?)", name, sha, meta[0].Actor, meta[0].Subject); err != nil {
+				return nil, err
+			}
 		}
 		if delivery != "" {
 			e := tx.QueryRow("SELECT job FROM deliveries WHERE project=? AND delivery=?", name, delivery).Scan(&id)

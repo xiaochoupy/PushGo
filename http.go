@@ -104,6 +104,8 @@ func (wk *Worker) hooks(w http.ResponseWriter, r *http.Request) {
 		Repository struct{ ID int64 }
 		Ref, After string
 		Deleted    bool
+		Sender     struct{ Login string }
+		Head       struct{ Message string } `json:"head_commit"`
 	}
 	if !deliveryID.MatchString(id) || json.Unmarshal(b, &data) != nil || data.Repository.ID <= 0 || !revision.MatchString(data.After) {
 		http.Error(w, "invalid push", 400)
@@ -123,7 +125,9 @@ func (wk *Worker) hooks(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	ids, e := wk.db.enqueue(r.Context(), names, "push", data.After, id)
+	subject, _, _ := strings.Cut(data.Head.Message, "\n")
+	info := commitInfo{cardText(data.Sender.Login, 64), cardText(subject, 180)}
+	ids, e := wk.db.enqueue(r.Context(), names, "push", data.After, id, info)
 	if e != nil {
 		http.Error(w, "queue unavailable", 503)
 		return
