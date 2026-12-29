@@ -1,0 +1,21 @@
+[Unit]
+Description=PushGo unprivileged HTTP gateway
+After=pushgo-worker.service
+Wants=pushgo-worker.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/pushgo/webhook.env
+ExecStart=/usr/local/bin/pushgo serve
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/pushgo -/run/docker.sock
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

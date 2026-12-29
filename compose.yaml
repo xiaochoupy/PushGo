@@ -1,0 +1,60 @@
+# Native Linux. Only the worker may control the local Docker daemon.
+name: pushgo
+x-common: &common
+  restart: unless-stopped
+  network_mode: host
+  env_file:
+    - ./webhook.env
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-config: &config
+  type: bind
+  source: ./config.yaml
+  target: /etc/pushgo/config.yaml
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  worker:
+    <<: *common
+    build:
+      context: .
+      target: worker
+    environment:
+      PUSHGO_FEISHU_URL: ${PUSHGO_FEISHU_URL:-}
+      PUSHGO_FEISHU_SECRET: ${PUSHGO_FEISHU_SECRET:-}
+    volumes:
+      - *config
+      - state:/var/lib/pushgo
+      - runtime:/run/pushgo
+      - type: bind
+        source: ${PUSHGO_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "pushgo", "status"]
+      interval: 5s
+      timeout: 8s
+      retries: 4
+      start_period: 30s
+  gateway:
+    <<: *common
+    build:
+      context: .
+      target: gateway
+    read_only: true
+    volumes:
+      - *config
+      - runtime:/run/pushgo:ro
+    depends_on:
+      worker:
+        condition: service_healthy
+volumes:
+  state:
+  runtime:

@@ -1,0 +1,29 @@
+[Unit]
+Description=PushGo deployment worker
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=pushgo
+Group=pushgo
+SupplementaryGroups=docker
+Environment=HOME=/var/lib/pushgo
+EnvironmentFile=/etc/pushgo/webhook.env
+EnvironmentFile=-/etc/pushgo/worker.env
+ExecStart=/usr/local/bin/pushgo worker
+StateDirectory=pushgo
+StateDirectoryMode=0700
+RuntimeDirectory=pushgo
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!go.mod
+!go.sum
+!deploy/config.example.yaml
+!*.go
+*_test.go

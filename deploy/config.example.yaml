@@ -1,0 +1,20 @@
+# PushGo / Linux. Keep secrets in the service environment, outside this file.
+state: /var/lib/pushgo
+runtime: /run/pushgo
+listen: 127.0.0.1:9191
+# backend_host: host.docker.internal  # Only for local Docker Desktop tests
+reconcile: 5m
+timeout: 15m
+health_timeout: 60s
+keep: 3
+projects:
+  - name: demo
+    repo_id: 123456789
+    repo: https://github.com/OWNER/REPO.git
+    branch: master
+    dockerfile: Dockerfile
+    # test_target: test
+    # env_file: /etc/pushgo/demo.env
+    port: 8080
+    listen: 127.0.0.1:18080
+    health: /health

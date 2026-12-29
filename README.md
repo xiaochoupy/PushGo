@@ -1,105 +1,100 @@
-# PushGo · CI/CD 设计方案
+# PushGo
 
-> 设计草案 · 本文描述第一版的目标行为，功能尚未实现。
+PushGo 是用 Go 编写的单机自动部署工具。将代码推到业务仓库的 `master`，GitHub 通过 HTTPS 通知你的 Linux 服务器。PushGo 核对提交、测试并构建镜像，切换已通过检查的版本，最后按需发送飞书通知。无需 GitHub Actions Runner。
 
-PushGo 计划用 Go 实现，让一台 Linux 服务器直接接收 GitHub 推送、测试代码并发布服务。开发者日常只需要推送代码。运维人员可以通过命令行查看进度、定位失败步骤或回滚版本。
+```text
+GitHub push ──HTTPS──▶ Nginx ──/github──▶ gateway :9191
+                                             │ 已签名事件
+本机 CLI ─── 管理 socket ──────────────▶ worker ──▶ SQLite / Git / Docker / 飞书
+                                             │ 写入当前版本
+业务请求 ──HTTPS──▶ Nginx ──▶ gateway :18080 ──▶ 应用容器的回环端口
+```
 
-**推送到 master → GitHub 通过 HTTPS 通知 all → 拉取代码 → 测试与构建 → 发布与验证 → 飞书通知**
+一个二进制文件提供 `serve`、`worker` 和管理命令。只有 worker 需要操作 Docker。网关只能访问非敏感配置、Webhook 密钥和只读的路由目录。公网没有部署、回滚或执行命令的接口。
 
-这里以 `all` 代表目标主机，`master` 代表业务仓库的发布分支。每个项目单独指定分支，可以使用 `main` 或其他受保护分支。
+> **权限提示**　[默认 Compose 配置](compose.yaml) 给 worker 挂载了 Docker 套接字。控制常规 rootful Docker 的进程具有宿主机管理员级别的能力，见 [Docker 安全说明](https://docs.docker.com/engine/security/#docker-daemon-attack-surface)。只接入可信仓库和受保护的发布分支。希望避免向容器挂载该套接字时，可以在宿主机运行 [systemd worker](deploy/README.md)，网关仍可独立放进 Docker。
 
-## 1. 第一版的边界
+## 用 Docker Compose 启动
 
-- 一台主机管理多个项目，先支持静态前端和 Docker Compose 服务。
-- 使用 GitHub 仓库自带的 Webhook。由 PushGo 自行接收事件和调度任务，无需 GitHub Actions、独立 Runner 或第三方 Webhook 服务。
-- 提供一个 Go 可执行文件。命令行和自动发布共用任务队列、项目锁、发布记录和回滚逻辑。
-- 先用 SQLite 保存任务与历史。暂不引入外部消息队列、Web 管理面板或多机调度。
+在目标 Linux 服务器上准备 Docker Engine、Buildx、Compose v2 和负责 HTTPS 的 Nginx。以下命令在 PushGo 仓库根目录运行。示例端口均绑定到 `127.0.0.1`，请先确认未被占用。
 
-**成功标准**是目标版本已经接收流量，并且通过了线上验证。收到推送、构建完成、容器启动分别是中间步骤。
+```sh
+git clone --branch master https://github.com/xiaochoupy/PushGo.git
+cd PushGo
+docker build --target worker -t pushgo:bootstrap .
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD:/setup" pushgo:bootstrap init -c /setup/config.yaml
+```
 
-## 2. 主机上的职责划分
+初始化创建 [config.yaml](deploy/config.example.yaml) 和包含随机密钥的 `webhook.env`，拒绝覆盖现有配置。将配置里的 `demo` 换成要发布的项目。先准备业务仓库的 Dockerfile，应用应在容器内监听 `0.0.0.0`，健康检查直接返回 HTTP 2xx。
 
-| 组件 | 职责 | 权限边界 |
-| --- | --- | --- |
-| Nginx | 终止 HTTPS，把指定的 GitHub 回调路径转给本机接收进程 | 公网不提供部署管理接口 |
-| 事件接收进程 | 校验签名、筛选仓库和分支、提交发布请求 | 无权访问 Docker、部署私钥或执行构建命令 |
-| 部署进程 | 管理队列、拉取代码、构建、切换版本、回滚、发送通知 | 只执行主机侧已登记项目的发布策略 |
-| CLI | 本机或经 SSH 查询、部署、暂停和回滚 | 通过受文件权限保护的 Unix Socket 操作，管理权限与事件提交权限分开 |
-| SQLite | 记录事件、任务、提交号、产物、当前版本及通知结果 | 由部署进程管理，随服务重启保留 |
-
-两个常驻进程由 systemd 分别托管。首次安装由管理员完成，先配置项目和凭据，再启用 GitHub 回调。
-
-每个项目需要登记仓库 ID、固定 Git 地址、发布分支、构建方式、目标目录或 Compose 服务名、健康检查、超时和版本保留数量。私有仓库优先使用[只读部署密钥](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)。凭据单独保存在主机上，仓库只保留引用。
-
-## 3. 一次推送如何上线
-
-### 接收事件
-
-1. 使用请求原始字节和项目密钥验证 [GitHub 签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)，以恒定时间比较 `X-Hub-Signature-256`。无效请求不进入队列。
-2. 核对仓库 ID、`push` 事件和完整分支引用，例如 `refs/heads/master`。忽略其他分支、标签和分支删除事件。请求体不能指定执行命令、主机目录或 Git 地址。
-3. 部署进程在一个事务中记录事件并创建任务。按项目和 `X-GitHub-Delivery` 去重，持久化成功后立即返回 HTTP 202。重复投递返回已有处理结果。接收失败时返回错误，不能误报已入队。
-
-[GitHub 要求在 10 秒内响应](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)，因此拉取和构建都在后台进行。由于 [GitHub 不自动重投失败事件](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)，部署进程定期核对远端分支，补上遗漏的提交。
-
-### 拉取、测试与构建
-
-- 首次克隆仓库，后续增量获取。以推送事件的 `after` 为候选提交号，核对远端分支后，在独立工作目录检出该提交。运行中的目录不参与构建。
-- 同一项目一次只执行一个发布任务。连续推送只保留最新待发布版本，按远端分支实际指向判断新旧。切换前再次核对，过期任务记录为“已被替代”。
-- 按项目策略安装锁定的依赖、执行测试、构建产物。记录提交号、产物摘要、构建日志和耗时。任一步失败就停止，当前线上版本继续服务。
-- 构建环境与发布凭据隔离。构建任务不得直接继承飞书密钥、生产环境变量或宿主机 Docker 管理权限。
-
-### 发布与回滚
-
-| 项目类型 | 发布方式 | 回滚方式 |
-| --- | --- | --- |
-| 静态前端 | 把构建结果写入版本目录，验证入口和资源后原子切换站点指向。保留旧页面引用的带哈希资源 | 将站点指向切回上一个可用版本 |
-| 无状态 HTTP 服务 | 用独立的 Compose 项目和回环端口启动候选实例。就绪后切换 Nginx 上游，验证线上入口和版本号 | 保留旧实例至验证结束。验证失败则切回旧实例并复查 |
-
-[容器启动和应用就绪是两个阶段](https://docs.docker.com/compose/how-tos/startup-order/)。健康检查应验证应用能处理请求，切换后还要确认返回的是本次构建的版本。
-
-数据库、缓存、队列等有状态依赖不随应用重建。不能并行运行的消费者需要单独的停接单和排空策略。不可逆数据库迁移不纳入自动回滚，发布前必须明确兼容方案。
-
-## 4. 失败时如何处理
-
-| 情况 | 处理结果 |
+| 字段 | 如何填写 |
 | --- | --- |
-| Git 暂时不可达 | 限次退避重试，超限后记录失败并通知 |
-| 新版本未通过测试或就绪检查 | 保持旧版在线，记录失败阶段和脱敏摘要 |
-| 切换后验证失败 | 切回旧版并复查，分别记录“已回滚”和“回滚失败” |
-| 首次发布失败，没有旧版 | 标记“首次发布失败”，不报告回滚成功 |
-| 发布中主机重启 | 依据持久化记录、实际流量指向和健康检查恢复任务，不盲目重复切换 |
-| 已失败的提交再次被定时检查发现 | 相同提交不无限重试，等待新提交或明确的手动重试 |
-| 手动回滚 | 暂停该项目自动发布，直到显式恢复，防止旧故障版本立即再次上线 |
-| 飞书发送失败 | 部署状态保持不变，单独记录并重试通知，不能重新触发部署 |
+| `name` | 在这台主机上唯一的项目名，用小写字母开头，可以包含数字和短横线 |
+| `repo_id` | GitHub 仓库的数字 ID，可用 `gh api repos/OWNER/REPO --jq .id` 获取 |
+| `repo`、`branch` | 固定 GitHub HTTPS 或 SSH 地址和发布分支，默认 `master`。私有仓库见[凭据配置](deploy/README.md#私有仓库和运行时变量) |
+| `dockerfile` | 相对于业务仓库根目录的 Dockerfile，构建上下文为该次提交归档 |
+| `test_target` | 可选。先构建 Dockerfile 中的测试阶段，例如 `test`。失败时不会发布 |
+| `env_file` | 可选。worker 可读的绝对路径，传给应用运行时。不要放在仓库里 |
+| `port`、`health` | 应用容器端口和检查路径，例如 `8080`、`/health`。静态站点参考 [examples/static](examples/static)，使用 `80`、`/` |
+| 项目 `listen` | Nginx 所连的固定本机地址，每个项目独立，例如 `127.0.0.1:18080` |
+| 顶层 `listen` | Webhook 的本机地址，默认 `127.0.0.1:9191` |
 
-## 5. 运维操作与通知
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps worker doctor
+docker compose up -d --wait
+curl -i http://127.0.0.1:9191/ready
+docker compose exec -T worker pushgo status
+```
 
-以下是拟定的命令职责，具体参数在实现阶段确定。
+`/ready` 返回 204 表示网关能连接 worker。默认每 5 分钟核对一次远端分支，即使尚未配置 Webhook，也可能自动首次部署。只想手动试运行时，先设 `reconcile: 0s` 并暂不启用 GitHub 回调。
 
-| 命令 | 用途 |
-| --- | --- |
-| `init`、`doctor` | 初始化配置，检查项目权限、Git 连通性、磁盘和构建工具 |
-| `list`、`status` | 查看项目、线上版本、待发布版本和服务状态 |
-| `deploy` | 手动提交部署请求，复用自动发布的检查和队列 |
-| `history`、`logs` | 按项目和发布编号查看历史及脱敏日志 |
-| `rollback` | 回退到已验证的历史产物，不重新构建 |
-| `pause`、`resume` | 暂停或恢复自动发布，恢复时重新核对目标分支 |
+## 接入 GitHub 和飞书
 
-每次发布结束后，使用[飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)发送汇总。消息包含项目、分支、发布编号、目标提交、实际在线提交、耗时和结果。失败时附失败步骤及回滚结果，禁止发送密钥、完整环境变量或原始构建日志。
+1. 将 [Nginx 片段](deploy/nginx.conf.example) 分别放到对应的 HTTPS 虚拟主机，检查并重载 Nginx。仅将 `/github` 转到 9191。原有站点已有 `location /` 时，另选业务域名或整合现有配置。
+2. 在业务仓库的 Settings → Webhooks 添加 `https://你的回调域名/github`，选择 `application/json`、仅 push 事件并启用证书校验。Secret 填 `webhook.env` 中等号右侧的值。当前实例的多个项目共用这个密钥。
+3. GitHub 的 ping 和不匹配的事件返回 204。符合仓库 ID 及分支的 push 在持久化后返回 202 和任务编号。错误签名返回 401。详见 [GitHub 签名文档](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)。
+4. 可选。在本机 `.env` 中设置 `PUSHGO_FEISHU_URL`，机器人启用签名校验时同时填写 `PUSHGO_FEISHU_SECRET`。重新创建 worker 使其生效。详见[飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)。将两个环境文件权限设为 0600，`webhook.env` 仅放 Webhook 密钥。
 
-## 6. PushGo 自身如何发布
+## 日常操作
 
-首次发布不能依赖尚未安装的 PushGo。首版由维护者在独立构建环境中完成以下步骤，后续可以复用同一套检查。
+如果直接安装了二进制，可将下方 `pg` 换成 `pushgo`。`deploy` 和 `rollback` 都是异步入队，最终结果以 `history` 和 `logs` 为准。
 
-1. 选定版本标签和提交号，检查格式、静态分析、单元测试与集成测试。集成测试使用临时仓库和模拟通知端点，覆盖重复投递、构建失败和回滚。
-2. 为目标 Linux 架构构建二进制文件，随版本提供校验和与变更说明。安装前核对来源、版本和校验和。
-3. 升级前暂停接收新的发布任务，等待执行中的任务完成，备份配置和 SQLite 数据。保留旧二进制，替换后重启并确认接收进程、部署进程和 CLI 通信正常。
-4. 验证通过后恢复调度并补查期间的推送。升级失败则恢复兼容的旧版本和数据，业务服务继续运行。
+```sh
+pg() {
+  docker compose exec -T worker pushgo "$@"
+}
+pg list
+pg deploy demo
+pg status demo
+pg history demo
+pg logs 1
+curl -i http://127.0.0.1:18080/health
 
-## 7. 首版验收
+pg pause demo
+pg rollback demo
+pg resume demo
+```
 
-- [ ] 一次目标分支推送能从空目录完成首次部署，其他分支和无效签名不会触发构建。
-- [ ] 同一事件重复投递只产生一次有效部署。短时间连续推送三个版本，最终在线版本与目标分支一致。
-- [ ] 构建失败不影响当前服务。候选实例通过检查但切换后异常时，能恢复上一版并在飞书中说明实际在线版本。
-- [ ] 重启部署进程后可查询原任务；手动回滚不会被定时检查立即覆盖。
-- [ ] 飞书不可用时，CLI 仍能查询真实发布结果。通知恢复后无需重新构建。
+- 推送按投递 ID 和提交号去重。同一项目串行执行，构建前和切换前都核对远端分支。`superseded` 表示任务已过期、已暂停或目标版本已在线。
+- 每个版本用独立的单服务 Compose 项目，端口仅发布到回环地址。worker 用可信模板生成运行配置，不执行业务仓库的 Compose 文件。候选实例通过健康检查后，网关切换路由，再通过网关校验响应和 `X-PushGo-Revision`。这一步不检查外层的 DNS、TLS 或 Nginx。
+- 构建失败保留当前版本。切换后检查失败会恢复旧路由并复查。手动回滚使用上个成功镜像，无需重新构建，自动发布保持暂停。修好分支后再 `resume`，否则可能再次发布故障提交。
+- 默认保留最近 3 个成功构建的镜像，同时保护当前和上一版本。回滚只覆盖应用镜像，环境文件、外部数据和数据库迁移需单独管理。
+- 飞书发送失败后分别等待 10 秒、60 秒、300 秒重试，不重新部署。`logs` 记录阶段、镜像 ID 和结果，不保存原始构建输出或凭据。
+
+## 适用范围和验证
+
+首版面向一台 Linux 服务器上的无状态 HTTP 服务。静态前端也用镜像交付。暂不处理任意宿主机脚本、多服务编排、Git LFS、子模块、数据库迁移及旧连接排空。一个 Docker 引擎使用一套 PushGo 状态目录，避免同名项目冲突。升级时保留 `state` 卷、镜像及配置，避免使用 `docker compose down -v`。
+
+开发环境使用 Linux、Go 1.26。集成测试仅在显式启用后运行，会在本地 Docker 创建临时项目和镜像，用临时 Git 仓库验证两次发布和一次回滚。
+
+```sh
+go vet -tags integration ./...
+CGO_ENABLED=0 go test ./...
+PUSHGO_INTEGRATION=1 go test -tags integration -run '^TestDockerLifecycle$' -count=1 -v .
+CGO_ENABLED=0 go build -trimpath -o dist/pushgo .
+```
+
+更多细节见 [Linux 安装与运维](deploy/README.md) 和 [最初的 CI/CD 设计草案](docs/design.md)。
