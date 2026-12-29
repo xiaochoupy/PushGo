@@ -42,3 +42,22 @@ func TestCardAndNetwork(t *testing.T) {
 		t.Fatal(specText)
 	}
 }
+
+func TestCardTitleShowsResult(t *testing.T) {
+	w, _, p := fixture(t)
+	t.Setenv("PUSHGO_REPORT_DIR", "")
+	p.Name = "back-service"
+	for _, c := range []struct{ source, status, color, title string }{
+		{"push", "success", "green", "✅ 部署成功"},
+		{"manual", "failed", "red", "❌ 部署失败"},
+		{"push", "rolled_back", "orange", "⚠️ 部署失败，已回滚"},
+		{"push", "rollback_failed", "red", "❌ 回滚失败"},
+		{"rollback", "success", "green", "✅ 回滚成功"},
+		{"rollback", "failed", "red", "❌ 回滚失败"},
+	} {
+		header := w.card(p, Job{Source: c.source, Status: c.status}, "")["header"].(map[string]any)
+		if header["template"] != c.color || header["title"].(map[string]string)["content"] != c.title+" · back-service" {
+			t.Errorf("%+v: %+v", c, header)
+		}
+	}
+}

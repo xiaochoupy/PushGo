@@ -64,14 +64,16 @@ func (w *Worker) card(p Project, j Job, live string) map[string]any {
 	if info.Subject == "" {
 		info.Subject = "—"
 	}
-	color, status := "red", "❌ 失败"
-	switch j.Status {
-	case "success":
-		color, status = "green", "✅ 成功"
-	case "rolled_back":
-		color, status = "orange", "⚠️ 已回滚"
-	case "rollback_failed":
+	color, status := "red", "❌ 部署失败"
+	switch {
+	case j.Status == "rolled_back":
+		color, status = "orange", "⚠️ 部署失败，已回滚"
+	case j.Status == "rollback_failed" || (j.Source == "rollback" && j.Status == "failed"):
 		status = "❌ 回滚失败"
+	case j.Source == "rollback" && j.Status == "success":
+		color, status = "green", "✅ 回滚成功"
+	case j.Status == "success":
+		color, status = "green", "✅ 部署成功"
 	}
 	gh := "未检查"
 	if strings.Contains(j.Detail, "git ") {
@@ -94,7 +96,7 @@ func (w *Worker) card(p Project, j Job, live string) map[string]any {
 	}
 	stamp := time.Unix(j.Finished, 0).In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
 	return map[string]any{
-		"header": map[string]any{"template": color, "title": plain("🚀 部署通知: " + p.Name)},
+		"header": map[string]any{"template": color, "title": plain(status + " · " + p.Name)},
 		"elements": []any{
 			map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": text}},
 			map[string]string{"tag": "hr"},
